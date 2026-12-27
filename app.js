@@ -56,6 +56,7 @@ function ouvrir(onglet) {
   $('appel-avis').hidden = onglet === 'avis';
   try { history.replaceState(null, '', '#' + onglet); } catch (_) {}
   if (!prets[onglet]) { prets[onglet] = true; ({ carte: initCarte, operateurs: initOperateurs, zones: initZones, participation: initParticipation, appli: initAppli, avis: initAvis })[onglet]?.(); }
+  majBandeau();
   setTimeout(() => { carte1?.invalidateSize(); carte2?.invalidateSize(); }, 50);
 }
 $('onglets').addEventListener('click', e => { const b = e.target.closest('button'); if (b) ouvrir(b.dataset.onglet); });
@@ -236,7 +237,7 @@ function initCarte() {
   groupe('f-operateur', v => { filtre.op = v; majCarte1(); });
   groupe('f-reseau', v => { filtre.reseau = v; majCarte1(); });
   groupe('f-etendue', v => {
-    filtre.etendue = v; majCarte1();
+    filtre.etendue = v; majCarte1(); majBandeau();
     if (!v && commune) carte1.fitBounds(L.geoJSON(commune, { filter: f => f.geometry.type !== 'Point' }).getBounds(), { padding: [10, 10] });
   });
   majCarte1();
@@ -416,15 +417,28 @@ async function initAppli() {
 document.querySelectorAll('.carte-graph canvas').forEach(c => { c.parentElement.style.height = (+c.getAttribute('height') + 28) + 'px'; });
 const dateFr = (d, o = { day: 'numeric', month: 'long' }) => new Date(d + (d.length === 10 ? 'T12:00:00' : '')).toLocaleDateString('fr-FR', o);
 $('maj').textContent = 'données consultées le ' + new Date().toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
+// Bandeau : la date suit la sélection. « Au-delà de Diofior » avec toutes les données montre la dernière
+// mesure toutes zones ; partout ailleurs, c'est la dernière mesure de la commune.
+let derniereCommune = null;
+const auDelaAffiche = () => periode !== 'memoire' && filtre.etendue === 'tout' && $('p-carte').classList.contains('actif');
+async function majBandeau() {
+  if (!derniereCommune || enSecours) return;
+  let date = derniereCommune, lieu = periode === 'memoire' ? '' : ' à Diofior';
+  if (auDelaAffiche()) {
+    // Fonction créée par supabase/17_derniere_mesure.sql ; si elle manque, on garde la date de la commune
+    const toutes = await rpc('resultats_derniere_mesure').catch(e => console.error(e));
+    if (!auDelaAffiche() || enSecours) return; // la sélection a changé pendant l'attente
+    if (toutes) { date = toutes; lieu = ', toutes zones,'; }
+  }
+  const d = new Date(date);
+  $('bandeau').textContent = `Collecte en cours · dernière mesure reçue${lieu} le ${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+}
 const infoP = rpc('resultats_info').then(([i]) => {
   if (!i) return;
   finMemoire = i.fin_periode_memoire;
   if (finMemoire) $('b-memoire').textContent = `Période du mémoire (${dateFr(i.debut_collecte, { day: 'numeric' })}–${dateFr(finMemoire, { day: 'numeric', month: 'short' })})`;
-  if (i.derniere_mesure && !enSecours) {
-    const d = new Date(i.derniere_mesure);
-    $('bandeau').textContent = `Collecte en cours · dernière mesure reçue le ${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
-  }
-  majNotePeriode();
+  derniereCommune = i.derniere_mesure;
+  majBandeau(); majNotePeriode();
 }).catch(e => console.error(e));
 function majNotePeriode() {
   $('periode-note').textContent = periode === 'memoire' && finMemoire
@@ -434,7 +448,7 @@ function majNotePeriode() {
     : 'Toutes les mesures reçues, mises à jour en direct.';
 }
 groupe('f-periode', v => {
-  periode = v; majNotePeriode();
+  periode = v; majNotePeriode(); majBandeau();
   if (prets.carte) majCarte1();
   if (prets.zones) majZones();
   if (prets.operateurs) initOperateurs();
